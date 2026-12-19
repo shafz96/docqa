@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocQA</title>
+<style>
+  :root { --paper:#fbfaf7; --ink:#1d2433; --muted:#6a7080; --line:#dcd9d0; --accent:#1f4e79; --accent-bg:#e8eff6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper:#16191f; --ink:#e7e9ee; --muted:#9097a6; --line:#2d323d; --accent:#7fb2e0; --accent-bg:#1f2a37; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 Georgia,"Times New Roman",serif; }
+  .app { display:grid; grid-template-columns:300px 1fr; min-height:100vh; }
+  aside { border-right:1px solid var(--line); padding:24px 20px; }
+  main { display:flex; flex-direction:column; height:100vh; padding:24px 32px; }
+  h1 { font-size:22px; margin:0 0 20px; font-weight:700; }
+  .drop { border:1.5px dashed var(--line); padding:18px; text-align:center; color:var(--muted); cursor:pointer; font-size:15px; }
+  .drop:hover, .drop.over { border-color:var(--accent); color:var(--accent); }
+  ul { list-style:none; padding:0; margin:20px 0 0; }
+  li { display:flex; justify-content:space-between; gap:8px; padding:10px 0; border-bottom:1px solid var(--line); font-size:15px; }
+  li small { display:block; color:var(--muted); }
+  li button { background:none; border:0; color:var(--muted); cursor:pointer; font-size:20px; }
+  #log { flex:1; overflow-y:auto; padding-right:8px; }
+  .msg { max-width:70ch; margin:0 0 22px; }
+  .q { font-weight:700; }
+  .a { margin-top:4px; }
+  .src { margin-top:8px; font-size:14px; color:var(--muted); }
+  .src summary { cursor:pointer; }
+  .src blockquote { margin:8px 0; padding:6px 12px; border-left:3px solid var(--accent); background:var(--accent-bg); color:var(--ink); }
+  form { display:flex; gap:8px; padding-top:12px; border-top:1px solid var(--line); }
+  input[type=text] { flex:1; padding:12px; font:inherit; border:1px solid var(--line); background:transparent; color:var(--ink); }
+  button.ask { padding:0 22px; font:inherit; font-weight:700; background:var(--accent); color:var(--paper); border:0; cursor:pointer; }
+  button:focus-visible, input:focus-visible, .drop:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .empty { color:var(--muted); }
+  @media (max-width:760px) { .app { grid-template-columns:1fr; } main { height:auto; min-height:70vh; } aside { border-right:0; border-bottom:1px solid var(--line); } }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <h1>DocQA</h1>
+    <div class="drop" id="drop" tabindex="0" role="button">Drop a PDF, DOCX or TXT file here, or click to choose</div>
+    <input type="file" id="file" accept=".pdf,.docx,.txt,.md" hidden>
+    <p id="status" class="empty" role="status"></p>
+    <ul id="docs"></ul>
+  </aside>
+  <main>
+    <div id="log"><p class="empty">Upload a document, then ask a question about it.</p></div>
+    <form id="form">
+      <input type="text" id="q" placeholder="Ask about your documents" autocomplete="off" required minlength="2">
+      <button class="ask" type="submit">Ask</button>
+    </form>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const session = crypto.randomUUID();
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function loadDocs() {
+  const docs = await (await fetch('/documents')).json();
+  $('docs').innerHTML = docs.length ? docs.map(d =>
+    `<li><span>${esc(d.name)}<small>${d.pages} page${d.pages>1?'s':''}, ${d.chunks} passages</small></span>
+     <button aria-label="Remove ${esc(d.name)}" data-id="${d.id}">&times;</button></li>`).join('') : '';
+}
+async function upload(file) {
+  $('status').textContent = 'Reading ' + file.name + '…';
+  const body = new FormData(); body.append('file', file);
+  const r = await fetch('/documents', { method:'POST', body });
+  $('status').textContent = r.ok ? file.name + ' is ready.' : ((await r.json()).detail || 'Upload failed.');
+  loadDocs();
+}
+$('drop').onclick = () => $('file').click();
+$('drop').onkeydown = e => { if (e.key==='Enter'||e.key===' ') $('file').click(); };
+$('file').onchange = e => e.target.files[0] && upload(e.target.files[0]);
+$('drop').ondragover = e => { e.preventDefault(); $('drop').classList.add('over'); };
+$('drop').ondragleave = () => $('drop').classList.remove('over');
+$('drop').ondrop = e => { e.preventDefault(); $('drop').classList.remove('over'); e.dataTransfer.files[0] && upload(e.dataTransfer.files[0]); };
+$('docs').onclick = async e => {
+  if (e.target.dataset.id) { await fetch('/documents/' + e.target.dataset.id, { method:'DELETE' }); loadDocs(); }
+};
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const question = $('q').value.trim(); $('q').value = '';
+  const log = $('log'); if (log.querySelector('.empty')) log.innerHTML = '';
+  const box = document.createElement('div'); box.className = 'msg';
+  box.innerHTML = `<div class="q">${esc(question)}</div><div class="a empty">Searching…</div>`;
+  log.appendChild(box); log.scrollTop = log.scrollHeight;
+  const r = await fetch('/query', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ question, session_id: session }) });
+  const data = await r.json();
+  const a = box.querySelector('.a'); a.classList.remove('empty');
+  if (!r.ok) { a.textContent = data.detail || 'Something went wrong.'; return; }
+  a.textContent = data.answer;
+  if (data.sources.length) box.insertAdjacentHTML('beforeend',
+    `<details class="src"><summary>${data.sources.length} source passages</summary>` +
+    data.sources.map(s => `<blockquote>${esc(s.text)}<br><small>${esc(s.document)}, page ${s.page}</small></blockquote>`).join('') +
+    `</details>`);
+  log.scrollTop = log.scrollHeight;
+};
+loadDocs();
+</script>
+</body>
+</html>
